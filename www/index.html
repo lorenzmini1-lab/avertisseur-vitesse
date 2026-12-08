@@ -579,7 +579,7 @@
         }
 
         async function fetchOverpassLimit(lat, lon, detectedRoad) {
-            const query = `[out:json][timeout:5];way(around:25,${lat},${lon})["highway"];out center tags;`;
+            const query = `[out:json][timeout:3];way(around:25,${lat},${lon})["highway"];out center tags;`;
             for (const endpoint of OVERPASS_ENDPOINTS) {
                 try {
                     const res = await fetchWithTimeout(
@@ -590,7 +590,7 @@
                                 'User-Agent': 'MonAlerteApp/1.0 (Android)'
                             }
                         },
-                        4500
+                        2500
                     );
                     if (!res.ok) continue;
                     const data = await res.json();
@@ -607,39 +607,42 @@
             if (isFetching) return;
             isFetching = true;
 
-            let detectedRoad = lastRoadName;
-
             try {
-                try {
-                    const resAddr = await fetchWithTimeout(
-                        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=17&addressdetails=1`,
-                        {
-                            headers: {
-                                'Accept': 'application/json',
-                                'User-Agent': 'MonAlerteApp/1.0 (Android)'
-                            }
-                        }
-                    );
-                    if (resAddr.ok) {
-                        const dataAddr = await resAddr.json();
-                        const addr = dataAddr.address || {};
-                        const road = addr.road || addr.pedestrian || addr.path || addr.cycleway || 'Route';
-                        const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || '';
-                        detectedRoad = road;
-                        lastRoadName = road;
-                        const label = city ? `${road} • ${city}` : road;
-                        statutEl.innerText = label;
-                        saveCache({ road: label });
+                const overpassPromise = fetchOverpassLimit(lat, lon, lastRoadName).then((newLimit) => {
+                    if (newLimit !== null) {
+                        currentSpeedLimit = newLimit;
+                        zoneEl.innerText = currentSpeedLimit;
+                        saveCache({ limit: currentSpeedLimit });
+                        updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
                     }
-                } catch (_) {}
+                });
 
-                const newLimit = await fetchOverpassLimit(lat, lon, detectedRoad);
-                if (newLimit !== null) {
-                    currentSpeedLimit = newLimit;
-                    zoneEl.innerText = currentSpeedLimit;
-                    saveCache({ limit: currentSpeedLimit });
-                    updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
-                }
+                const nominatimPromise = (async () => {
+                    try {
+                        const resAddr = await fetchWithTimeout(
+                            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=17&addressdetails=1`,
+                            {
+                                headers: {
+                                    'Accept': 'application/json',
+                                    'User-Agent': 'MonAlerteApp/1.0 (Android)'
+                                }
+                            },
+                            3500
+                        );
+                        if (resAddr.ok) {
+                            const dataAddr = await resAddr.json();
+                            const addr = dataAddr.address || {};
+                            const road = addr.road || addr.pedestrian || addr.path || addr.cycleway || 'Route';
+                            const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || '';
+                            lastRoadName = road;
+                            const label = city ? `${road} • ${city}` : road;
+                            statutEl.innerText = label;
+                            saveCache({ road: label });
+                        }
+                    } catch (_) {}
+                })();
+
+                await Promise.all([overpassPromise, nominatimPromise]);
             } finally {
                 isFetching = false;
             }
@@ -676,9 +679,9 @@
 
                     const now = Date.now();
                     const movedEnough = !lastFetchedCoords ||
-                        distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon) >= 35;
+                        distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon) >= 15;
 
-                    if ((now - lastApiCall > 8000) || (movedEnough && now - lastApiCall > 3500)) {
+                    if ((now - lastApiCall > 5000) || (movedEnough && now - lastApiCall > 2000)) {
                         lastApiCall = now;
                         lastFetchedCoords = { lat, lon };
                         updateRoadData(lat, lon);
