@@ -5,6 +5,9 @@ on:
     branches: [ "**" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -59,8 +62,21 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Prepare APK for release
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Mon-Alerte.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: Mon-Alerte.apk
+
+      - name: Publish APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Mon Alerte (Dernière version)"
+          body: "APK Android généré automatiquement depuis la dernière mise à jour."
+          files: Mon-Alerte.apk
+          make_latest: true
