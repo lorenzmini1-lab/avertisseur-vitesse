@@ -14,12 +14,33 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Compute next version
+        id: ver
+        run: |
+          RUN_NUM="${{ github.run_number }}"
+          VERSION_CODE=$((100 + RUN_NUM))
+          VERSION_NAME="1.0.${RUN_NUM}"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Nouvelle version : ${VERSION_NAME} (versionCode ${VERSION_CODE})"
+
+      - name: Update package.json version
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = "${{ steps.ver.outputs.name }}";
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
 
       - name: Prepare web assets
         run: |
@@ -39,6 +60,13 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Bump Android versionCode and versionName
+        run: |
+          GRADLE_FILE="android/app/build.gradle"
+          sed -i "s/versionCode [0-9]*/versionCode ${{ steps.ver.outputs.code }}/" "$GRADLE_FILE"
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${{ steps.ver.outputs.name }}\"/" "$GRADLE_FILE"
+          grep -E "versionCode|versionName" "$GRADLE_FILE"
 
       - name: Generate and force icon
         run: |
@@ -76,7 +104,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Mon Alerte (Dernière version)"
-          body: "APK Android généré automatiquement depuis la dernière mise à jour."
+          name: "Mon Alerte v${{ steps.ver.outputs.name }}"
+          body: "APK Android généré automatiquement — version ${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})."
           files: Mon-Alerte.apk
           make_latest: true
