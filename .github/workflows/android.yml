@@ -121,7 +121,6 @@ jobs:
               else:
                   content = content.replace("android {", "android {\n" + signing_configs_block, 1)
 
-          # Ajoute signingConfig signingConfigs.release uniquement dans buildTypes { ... release { ... } }
           content, count = re.subn(
               r"(buildTypes\s*\{[\s\S]*?\brelease\s*\{)",
               r"\1\n            signingConfig signingConfigs.release",
@@ -151,20 +150,33 @@ jobs:
           ./gradlew assembleRelease
 
       - name: Prepare APK for release
+        id: apk
         run: |
-          cp android/app/build/outputs/apk/release/app-release.apk Mon-Alerte.apk
+          APK_NAME="Mon-Alerte-v${{ steps.ver.outputs.name }}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Delete previous release and tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PREV_NUM=$(( ${{ github.run_number }} - 1 ))
+          if [ "$PREV_NUM" -ge 1 ]; then
+            PREV_TAG="v1.0.${PREV_NUM}"
+            gh release delete "$PREV_TAG" --yes --cleanup-tag || true
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-release
-          path: Mon-Alerte.apk
+          path: ${{ steps.apk.outputs.apk_name }}
 
       - name: Publish APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
+          tag_name: v${{ steps.ver.outputs.name }}
           name: "Mon Alerte v${{ steps.ver.outputs.name }}"
           body: "APK Android signé généré automatiquement — version ${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})."
-          files: Mon-Alerte.apk
+          files: ${{ steps.apk.outputs.apk_name }}
           make_latest: true
