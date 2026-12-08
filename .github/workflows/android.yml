@@ -97,13 +97,14 @@ jobs:
         run: |
           python3 - <<'EOF'
           import os
+          import re
           from pathlib import Path
 
           gradle_path = Path("android/app/build.gradle")
           content = gradle_path.read_text(encoding="utf-8")
           pw = os.environ["KEYSTORE_PASSWORD"].replace("\\", "\\\\").replace('"', '\\"')
 
-          signing_block = (
+          signing_configs_block = (
               "    signingConfigs {\n"
               "        release {\n"
               '            storeFile file("release.keystore")\n'
@@ -116,25 +117,29 @@ jobs:
 
           if "signingConfigs {" not in content:
               if "buildTypes {" in content:
-                  content = content.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+                  content = content.replace("buildTypes {", signing_configs_block + "\n    buildTypes {", 1)
               else:
-                  content = content.replace("android {", "android {\n" + signing_block, 1)
+                  content = content.replace("android {", "android {\n" + signing_configs_block, 1)
 
-          if "release {" in content:
-              content = content.replace(
-                  "release {",
-                  "release {\n            signingConfig signingConfigs.release",
-                  1,
-              )
-          else:
-              build_types_release = (
+          # Ajoute signingConfig signingConfigs.release uniquement dans buildTypes { ... release { ... } }
+          content, count = re.subn(
+              r"(buildTypes\s*\{[\s\S]*?\brelease\s*\{)",
+              r"\1\n            signingConfig signingConfigs.release",
+              content,
+              count=1,
+          )
+
+          if count == 0:
+              release_type_block = (
+                  "    buildTypes {\n"
                   "        release {\n"
                   "            signingConfig signingConfigs.release\n"
                   "            minifyEnabled false\n"
                   '            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"\n'
                   "        }\n"
+                  "    }\n"
               )
-              content = content.replace("buildTypes {", "buildTypes {\n" + build_types_release, 1)
+              content = content.replace("android {", "android {\n" + release_type_block, 1)
 
           gradle_path.write_text(content, encoding="utf-8")
           EOF
