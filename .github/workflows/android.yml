@@ -45,13 +45,14 @@ jobs:
       - name: Prepare web assets
         run: |
           mkdir -p www
-          if [ -f "index.html" ] && [ ! -f "www/index.html" ]; then
+          if [ -f "index.html" ]; then
             cp index.html www/index.html
           fi
+          sed -i "s/__APP_VERSION__/${{ steps.ver.outputs.name }}/g" www/index.html
 
       - name: Install Dependencies
         run: |
-          npm ci || npm install
+          npm install
           npm install -g @capacitor/assets
 
       - name: Initialize and sync Capacitor Android
