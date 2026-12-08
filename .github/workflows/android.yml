@@ -85,20 +85,72 @@ jobs:
             sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" android:required="true" />' "$MANIFEST"
           fi
 
-      - name: Build Debug APK
+      - name: Decode signing keystore
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | base64 -d > android/app/release.keystore
+
+      - name: Configure release signing in build.gradle
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          python3 -c '
+          from pathlib import Path
+          import os
+
+          gradle_path = Path("android/app/build.gradle")
+          content = gradle_path.read_text(encoding="utf-8")
+          pw = os.environ["KEYSTORE_PASSWORD"].replace("\\", "\\\\").replace("\"", "\\\"")
+
+          signing_block = f"""    signingConfigs {{
+        release {{
+            storeFile file("release.keystore")
+            storePassword "{pw}"
+            keyAlias "androidkey"
+            keyPassword "{pw}"
+        }}
+    }}
+"""
+
+          if "signingConfigs {" not in content:
+              if "buildTypes {" in content:
+                  content = content.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              else:
+                  content = content.replace("android {", "android {\n" + signing_block, 1)
+
+          if "release {" in content:
+              content = content.replace(
+                  "release {",
+                  "release {\n            signingConfig signingConfigs.release",
+                  1
+              )
+          else:
+              build_types_release = """        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+"""
+              content = content.replace("buildTypes {", "buildTypes {\n" + build_types_release, 1)
+
+          gradle_path.write_text(content, encoding="utf-8")
+          '
+
+      - name: Build Signed Release APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
       - name: Prepare APK for release
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk Mon-Alerte.apk
+          cp android/app/build/outputs/apk/release/app-release.apk Mon-Alerte.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
+          name: app-release
           path: Mon-Alerte.apk
 
       - name: Publish APK to GitHub Release
@@ -106,6 +158,6 @@ jobs:
         with:
           tag_name: latest
           name: "Mon Alerte v${{ steps.ver.outputs.name }}"
-          body: "APK Android généré automatiquement — version ${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})."
+          body: "APK Android signé généré automatiquement — version ${{ steps.ver.outputs.name }} (code ${{ steps.ver.outputs.code }})."
           files: Mon-Alerte.apk
           make_latest: true
