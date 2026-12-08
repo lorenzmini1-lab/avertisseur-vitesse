@@ -369,7 +369,6 @@
         const btnLaterEl = document.getElementById('btn-update-later');
         const btnDownloadEl = document.getElementById('btn-update-download');
 
-        const STORAGE_KEY = 'mon_alerte_cache_v1';
         const OVERPASS_ENDPOINTS = [
             'https://overpass-api.de/api/interpreter',
             'https://overpass.kumi.systems/api/interpreter',
@@ -420,24 +419,6 @@
                     updateDescEl.innerText = `La version ${latestVersion} est disponible (tu utilises la ${CURRENT_APP_VERSION}).`;
                     updateModalEl.classList.add('visible');
                 }
-            } catch (_) {}
-        }
-
-        try {
-            const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-            if (saved.limit) {
-                currentSpeedLimit = saved.limit;
-                zoneEl.innerText = currentSpeedLimit;
-            }
-            if (saved.road) {
-                statutEl.innerText = saved.road;
-            }
-        } catch (_) {}
-
-        function saveCache(data) {
-            try {
-                const prev = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-                localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...prev, ...data }));
             } catch (_) {}
         }
 
@@ -612,7 +593,6 @@
                     if (newLimit !== null) {
                         currentSpeedLimit = newLimit;
                         zoneEl.innerText = currentSpeedLimit;
-                        saveCache({ limit: currentSpeedLimit });
                         updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
                     }
                 });
@@ -637,7 +617,6 @@
                             lastRoadName = road;
                             const label = city ? `${road} • ${city}` : road;
                             statutEl.innerText = label;
-                            saveCache({ road: label });
                         }
                     } catch (_) {}
                 })();
