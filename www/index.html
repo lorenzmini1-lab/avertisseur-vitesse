@@ -316,7 +316,7 @@
 </head>
 <body>
     <header class="top-bar">
-        <div id="horloge">00:00</div>
+        <div id="horloge">00:00:00</div>
         <div class="gps-pill">
             <span id="gps-dot" class="gps-dot"></span>
             <span id="gps-label">GPS...</span>
@@ -459,7 +459,8 @@
             const now = new Date();
             horlogeEl.innerText = now.toLocaleTimeString('fr-FR', {
                 hour: '2-digit',
-                minute: '2-digit'
+                minute: '2-digit',
+                second: '2-digit'
             });
         }
 
