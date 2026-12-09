@@ -437,9 +437,59 @@
             } catch (_) {}
         }
 
+        function handlePositionUpdate(pos, forceRefresh = false) {
+            const { latitude: lat, longitude: lon, speed: rawSpeed, accuracy } = pos.coords;
+
+            let speed = 0;
+            if (typeof rawSpeed === 'number' && rawSpeed >= 0) {
+                const kmh = Math.round(rawSpeed * 3.6);
+                speed = kmh < 3 ? 0 : kmh;
+            }
+
+            vitesseEl.innerText = speed;
+            updateVisualState(speed, currentSpeedLimit);
+
+            if (typeof accuracy === 'number' && accuracy > 80) {
+                gpsDotEl.className = 'gps-dot';
+                gpsLabelEl.innerText = `Signal faible (${Math.round(accuracy)}m)`;
+            } else {
+                gpsDotEl.className = 'gps-dot active';
+                gpsLabelEl.innerText = 'GPS actif';
+            }
+
+            const now = Date.now();
+            const movedEnough = !lastFetchedCoords ||
+                distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon) >= 15;
+
+            if (forceRefresh || (now - lastApiCall > 5000) || (movedEnough && now - lastApiCall > 2000)) {
+                lastApiCall = now;
+                lastFetchedCoords = { lat, lon };
+                updateRoadData(lat, lon);
+            }
+        }
+
         document.addEventListener('visibilitychange', () => {
             if (document.visibilityState === 'visible') {
+                updateClock();
                 keepScreenAwake();
+
+                if ('geolocation' in navigator) {
+                    navigator.geolocation.getCurrentPosition(
+                        (pos) => handlePositionUpdate(pos, true),
+                        () => {
+                            if (lastFetchedCoords) {
+                                updateRoadData(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                            }
+                        },
+                        {
+                            enableHighAccuracy: true,
+                            maximumAge: 0,
+                            timeout: 6000
+                        }
+                    );
+                } else if (lastFetchedCoords) {
+                    updateRoadData(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                }
             }
         });
 
@@ -674,36 +724,7 @@
             }
 
             navigator.geolocation.watchPosition(
-                (pos) => {
-                    const { latitude: lat, longitude: lon, speed: rawSpeed, accuracy } = pos.coords;
-
-                    let speed = 0;
-                    if (typeof rawSpeed === 'number' && rawSpeed >= 0) {
-                        const kmh = Math.round(rawSpeed * 3.6);
-                        speed = kmh < 3 ? 0 : kmh;
-                    }
-
-                    vitesseEl.innerText = speed;
-                    updateVisualState(speed, currentSpeedLimit);
-
-                    if (typeof accuracy === 'number' && accuracy > 80) {
-                        gpsDotEl.className = 'gps-dot';
-                        gpsLabelEl.innerText = `Signal faible (${Math.round(accuracy)}m)`;
-                    } else {
-                        gpsDotEl.className = 'gps-dot active';
-                        gpsLabelEl.innerText = 'GPS actif';
-                    }
-
-                    const now = Date.now();
-                    const movedEnough = !lastFetchedCoords ||
-                        distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon) >= 15;
-
-                    if ((now - lastApiCall > 5000) || (movedEnough && now - lastApiCall > 2000)) {
-                        lastApiCall = now;
-                        lastFetchedCoords = { lat, lon };
-                        updateRoadData(lat, lon);
-                    }
-                },
+                (pos) => handlePositionUpdate(pos, false),
                 (err) => {
                     gpsDotEl.className = 'gps-dot error';
                     gpsLabelEl.innerText = 'Erreur';
