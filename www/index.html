@@ -382,8 +382,7 @@
         let lastRoadName = '';
         let lastWayName = '';
         let currentSpeedLimit = 50;
-        let pendingLimit = null;
-        let pendingLimitCount = 0;
+        let hasInitialLock = false;
         let isFetchingLimit = false;
         let isFetchingAddr = false;
         let wakeLock = null;
@@ -469,42 +468,14 @@
             } catch (_) {}
         }
 
-        function applySpeedLimit(newLimit, wayName = '', immediate = false) {
-            if (newLimit === null || newLimit === currentSpeedLimit) {
-                pendingLimit = null;
-                pendingLimitCount = 0;
-                if (wayName) lastWayName = wayName;
-                return;
-            }
+        function applySpeedLimit(newLimit, wayName = '') {
+            if (newLimit === null) return;
+            if (wayName) lastWayName = wayName;
 
-            // Changement immédiat si on est sur la même route nommée ou au premier verrouillage,
-            // sinon 2 lectures consécutives pour filtrer les rues transversales à 50 km/h
-            const isSameNamedRoad = wayName && lastWayName &&
-                wayName.trim().toLowerCase() === lastWayName.trim().toLowerCase();
-
-            if (immediate || isSameNamedRoad) {
+            if (newLimit !== currentSpeedLimit) {
                 currentSpeedLimit = newLimit;
-                if (wayName) lastWayName = wayName;
-                pendingLimit = null;
-                pendingLimitCount = 0;
                 zoneEl.innerText = currentSpeedLimit;
                 updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
-                return;
-            }
-
-            if (pendingLimit === newLimit) {
-                pendingLimitCount++;
-                if (pendingLimitCount >= 2) {
-                    currentSpeedLimit = newLimit;
-                    if (wayName) lastWayName = wayName;
-                    pendingLimit = null;
-                    pendingLimitCount = 0;
-                    zoneEl.innerText = currentSpeedLimit;
-                    updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
-                }
-            } else {
-                pendingLimit = newLimit;
-                pendingLimitCount = 1;
             }
         }
 
@@ -531,23 +502,25 @@
             // Pré-lecture instantanée depuis le cache local si disponible
             const gridKey = getGridKey(lat, lon);
             if (speedCache[gridKey] && typeof speedCache[gridKey].limit === 'number') {
-                applySpeedLimit(speedCache[gridKey].limit, speedCache[gridKey].wayName || '', false);
+                applySpeedLimit(speedCache[gridKey].limit, speedCache[gridKey].wayName || '');
             }
 
             const now = Date.now();
+            const isFirstFix = !hasInitialLock;
             const distMoved = lastFetchedCoords
                 ? distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon)
                 : Infinity;
 
-            // Interrogation rapide en parallèle dès 6m parcourus (toutes les 700ms max) ou 3s à l'arrêt
-            if (forceRefresh || (now - lastApiCall > 3000) || (distMoved >= 6 && now - lastApiCall > 700)) {
+            // Interrogation rapide en parallèle dès le premier verrouillage ou dès 5m parcourus
+            if (isFirstFix || forceRefresh || (now - lastApiCall > 2500) || (distMoved >= 5 && now - lastApiCall > 600)) {
+                hasInitialLock = true;
                 lastApiCall = now;
                 lastFetchedCoords = { lat, lon };
-                updateSpeedLimitOnly(lat, lon, heading, speed, forceRefresh);
+                updateSpeedLimitOnly(lat, lon, heading, speed);
             }
 
-            // Mise à jour du nom de la rue de façon indépendante (toutes les 2.5s max)
-            if (forceRefresh || (now - lastAddrCall > 2500)) {
+            // Mise à jour du nom de la rue de façon indépendante (toutes les 2s max)
+            if (isFirstFix || forceRefresh || (now - lastAddrCall > 2000)) {
                 lastAddrCall = now;
                 updateRoadNameOnly(lat, lon);
             }
@@ -563,7 +536,7 @@
                         (pos) => handlePositionUpdate(pos, true),
                         () => {
                             if (lastFetchedCoords) {
-                                updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon, null, 0, true);
+                                updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon, null, 0);
                                 updateRoadNameOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
                             }
                         },
@@ -574,7 +547,7 @@
                         }
                     );
                 } else if (lastFetchedCoords) {
-                    updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon, null, 0, true);
+                    updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon, null, 0);
                     updateRoadNameOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
                 }
             }
@@ -625,7 +598,7 @@
             return diff > 180 ? 360 - diff : diff;
         }
 
-        // Distance minimale réelle entre la position GPS et les segments de la voie (évite le biais du centre géométrique)
+        // Distance minimale réelle entre la position GPS et les segments de la voie
         function distanceToWayGeometry(lat, lon, el, heading, speed) {
             const geom = Array.isArray(el.geometry) ? el.geometry : null;
             if (!geom || geom.length === 0) {
@@ -650,15 +623,14 @@
             }
 
             let headingPenalty = 0;
-            if (typeof heading === 'number' && !Number.isNaN(heading) && speed >= 10 && bestSegmentBearing !== null) {
+            if (typeof heading === 'number' && !Number.isNaN(heading) && speed >= 8 && bestSegmentBearing !== null) {
                 const diffForward = angleDiff(heading, bestSegmentBearing);
                 const diffBackward = angleDiff(heading, (bestSegmentBearing + 180) % 360);
                 const alignment = Math.min(diffForward, diffBackward);
-                // Si la rue est perpendiculaire (~90°), on applique une pénalité pour éviter le yoyo aux carrefours
                 if (alignment > 45) {
-                    headingPenalty = 45;
+                    headingPenalty = 50;
                 } else if (alignment < 25) {
-                    headingPenalty = -20;
+                    headingPenalty = -25;
                 }
             }
 
@@ -767,19 +739,19 @@
                 const nameMismatch = normRoad && normRoad !== 'route' && elName && !nameMatch;
                 const hasExplicitMaxspeed = Boolean(tags.maxspeed);
 
-                let score = dist * 1.5;
+                let score = dist * 1.8;
                 score += (roadPriorityBonus[hw] !== undefined ? roadPriorityBonus[hw] : 15);
                 score += headingPenalty;
 
                 if (nameMatch) {
-                    score -= 60;
+                    score -= 65;
                 } else if (continuityMatch) {
-                    score -= 35;
+                    score -= 12;
                 } else if (nameMismatch) {
-                    score += 55;
+                    score += 45;
                 }
 
-                if (!hasExplicitMaxspeed) score += 12;
+                if (!hasExplicitMaxspeed) score += 10;
 
                 if (score < bestScore) {
                     bestScore = score;
@@ -791,7 +763,6 @@
         }
 
         async function fetchOverpassLimit(lat, lon, detectedRoad, heading, speed) {
-            // Rayon élargi à 35m avec géométrie complète (out geom tags) pour calculer la distance réelle aux segments
             const query = `[out:json][timeout:2];way(around:35,${lat},${lon})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|track|bridleway)$"];out geom tags;`;
             const encodedQuery = encodeURIComponent(query);
 
@@ -822,7 +793,7 @@
             }
         }
 
-        async function updateSpeedLimitOnly(lat, lon, heading, speed, immediate = false) {
+        async function updateSpeedLimitOnly(lat, lon, heading, speed) {
             if (isFetchingLimit) return;
             isFetchingLimit = true;
 
@@ -832,7 +803,7 @@
                     const gridKey = getGridKey(lat, lon);
                     speedCache[gridKey] = { limit: result.limit, wayName: result.wayName };
                     saveSpeedCache();
-                    applySpeedLimit(result.limit, result.wayName, immediate);
+                    applySpeedLimit(result.limit, result.wayName);
                 }
             } finally {
                 isFetchingLimit = false;
