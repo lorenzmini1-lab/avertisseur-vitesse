@@ -375,10 +375,12 @@
             'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
         ];
         let lastApiCall = 0;
+        let lastAddrCall = 0;
         let lastFetchedCoords = null;
         let lastRoadName = '';
         let currentSpeedLimit = 50;
-        let isFetching = false;
+        let isFetchingLimit = false;
+        let isFetchingAddr = false;
         let wakeLock = null;
 
         btnLaterEl.addEventListener('click', () => {
@@ -405,7 +407,6 @@
                 if (!res.ok) return;
                 const release = await res.json();
 
-                // Extrait le numéro de version depuis le titre de la release (ex: "Mon Alerte v1.0.15")
                 const title = release.name || '';
                 const match = title.match(/(\d+\.\d+\.\d+)/);
                 if (!match) return;
@@ -458,13 +459,21 @@
             }
 
             const now = Date.now();
-            const movedEnough = !lastFetchedCoords ||
-                distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon) >= 15;
+            const distMoved = lastFetchedCoords
+                ? distanceMeters(lastFetchedCoords.lat, lastFetchedCoords.lon, lat, lon)
+                : Infinity;
 
-            if (forceRefresh || (now - lastApiCall > 5000) || (movedEnough && now - lastApiCall > 2000)) {
+            // Seuil réduit à 5m et intervalle de 600ms en mouvement (2.5s à l'arrêt) pour minimiser la latence
+            if (forceRefresh || (now - lastApiCall > 2500) || (distMoved >= 5 && now - lastApiCall > 600)) {
                 lastApiCall = now;
                 lastFetchedCoords = { lat, lon };
-                updateRoadData(lat, lon);
+                updateSpeedLimitOnly(lat, lon);
+            }
+
+            // Mise à jour du nom de la rue de façon indépendante (toutes les 2.5s max)
+            if (forceRefresh || (now - lastAddrCall > 2500)) {
+                lastAddrCall = now;
+                updateRoadNameOnly(lat, lon);
             }
         }
 
@@ -478,17 +487,19 @@
                         (pos) => handlePositionUpdate(pos, true),
                         () => {
                             if (lastFetchedCoords) {
-                                updateRoadData(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                                updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                                updateRoadNameOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
                             }
                         },
                         {
                             enableHighAccuracy: true,
                             maximumAge: 0,
-                            timeout: 6000
+                            timeout: 4000
                         }
                     );
                 } else if (lastFetchedCoords) {
-                    updateRoadData(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                    updateSpeedLimitOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
+                    updateRoadNameOnly(lastFetchedCoords.lat, lastFetchedCoords.lon);
                 }
             }
         });
@@ -567,7 +578,7 @@
             return highwayType && highwayFallback[highwayType] ? highwayFallback[highwayType] : null;
         }
 
-        async function fetchWithTimeout(url, options = {}, timeoutMs = 5500) {
+        async function fetchWithTimeout(url, options = {}, timeoutMs = 2000) {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), timeoutMs);
             try {
@@ -581,13 +592,11 @@
             if (!Array.isArray(elements) || elements.length === 0) return null;
             const normRoad = String(roadName || '').trim().toLowerCase();
 
-            // Voies strictement non motorisées ou accès privés/parkings à ignorer
             const ignoredHighways = new Set([
                 'footway', 'cycleway', 'path', 'pedestrian', 'steps',
                 'track', 'bridleway', 'corridor', 'proposed', 'construction'
             ]);
 
-            // Bonus de priorité selon l'importance de l'axe routier
             const roadPriorityBonus = {
                 motorway: -35,
                 trunk: -30,
@@ -632,7 +641,6 @@
                 } else if (nameMismatch) {
                     score += 40;
                 } else if (normRoad && normRoad !== 'route' && !elName) {
-                    // Pénalise les contre-allées ou bretelles sans nom quand la route actuelle est connue
                     score += 20;
                 }
 
@@ -648,70 +656,80 @@
         }
 
         async function fetchOverpassLimit(lat, lon, detectedRoad) {
-            const query = `[out:json][timeout:3];way(around:18,${lat},${lon})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|track|bridleway)$"];out center tags;`;
-            for (const endpoint of OVERPASS_ENDPOINTS) {
-                try {
-                    const res = await fetchWithTimeout(
-                        `${endpoint}?data=${encodeURIComponent(query)}`,
-                        {
-                            headers: {
-                                'Accept': 'application/json',
-                                'User-Agent': 'MonAlerteApp/1.0 (Android)'
-                            }
-                        },
-                        2500
-                    );
-                    if (!res.ok) continue;
-                    const data = await res.json();
-                    const best = selectBestWay(data.elements, lat, lon, detectedRoad);
-                    if (best && best.limit !== null) {
-                        return best.limit;
-                    }
-                } catch (_) {}
-            }
-            return null;
-        }
+            const query = `[out:json][timeout:2];way(around:16,${lat},${lon})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|track|bridleway)$"];out center tags;`;
+            const encodedQuery = encodeURIComponent(query);
 
-        async function updateRoadData(lat, lon) {
-            if (isFetching) return;
-            isFetching = true;
+            // Interroge tous les serveurs en parallèle et prend immédiatement la réponse du plus rapide
+            const requests = OVERPASS_ENDPOINTS.map(async (endpoint) => {
+                const res = await fetchWithTimeout(
+                    `${endpoint}?data=${encodedQuery}`,
+                    {
+                        headers: {
+                            'Accept': 'application/json',
+                            'User-Agent': 'MonAlerteApp/1.0 (Android)'
+                        }
+                    },
+                    1800
+                );
+                if (!res.ok) throw new Error('HTTP error');
+                const data = await res.json();
+                const best = selectBestWay(data.elements, lat, lon, detectedRoad);
+                if (best && best.limit !== null) {
+                    return best.limit;
+                }
+                throw new Error('No limit found');
+            });
 
             try {
-                const overpassPromise = fetchOverpassLimit(lat, lon, lastRoadName).then((newLimit) => {
-                    if (newLimit !== null) {
-                        currentSpeedLimit = newLimit;
-                        zoneEl.innerText = currentSpeedLimit;
-                        updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
-                    }
-                });
+                return await Promise.any(requests);
+            } catch (_) {
+                return null;
+            }
+        }
 
-                const nominatimPromise = (async () => {
-                    try {
-                        const resAddr = await fetchWithTimeout(
-                            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=17&addressdetails=1`,
-                            {
-                                headers: {
-                                    'Accept': 'application/json',
-                                    'User-Agent': 'MonAlerteApp/1.0 (Android)'
-                                }
-                            },
-                            3500
-                        );
-                        if (resAddr.ok) {
-                            const dataAddr = await resAddr.json();
-                            const addr = dataAddr.address || {};
-                            const road = addr.road || addr.pedestrian || addr.path || addr.cycleway || 'Route';
-                            const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || '';
-                            lastRoadName = road;
-                            const label = city ? `${road} • ${city}` : road;
-                            statutEl.innerText = label;
-                        }
-                    } catch (_) {}
-                })();
+        async function updateSpeedLimitOnly(lat, lon) {
+            if (isFetchingLimit) return;
+            isFetchingLimit = true;
 
-                await Promise.all([overpassPromise, nominatimPromise]);
+            try {
+                const newLimit = await fetchOverpassLimit(lat, lon, lastRoadName);
+                if (newLimit !== null) {
+                    currentSpeedLimit = newLimit;
+                    zoneEl.innerText = currentSpeedLimit;
+                    updateVisualState(parseInt(vitesseEl.innerText, 10) || 0, currentSpeedLimit);
+                }
             } finally {
-                isFetching = false;
+                isFetchingLimit = false;
+            }
+        }
+
+        async function updateRoadNameOnly(lat, lon) {
+            if (isFetchingAddr) return;
+            isFetchingAddr = true;
+
+            try {
+                const resAddr = await fetchWithTimeout(
+                    `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=17&addressdetails=1`,
+                    {
+                        headers: {
+                            'Accept': 'application/json',
+                            'User-Agent': 'MonAlerteApp/1.0 (Android)'
+                        }
+                    },
+                    2500
+                );
+                if (resAddr.ok) {
+                    const dataAddr = await resAddr.json();
+                    const addr = dataAddr.address || {};
+                    const road = addr.road || addr.pedestrian || addr.path || addr.cycleway || 'Route';
+                    const city = addr.city || addr.town || addr.village || addr.municipality || addr.suburb || '';
+                    lastRoadName = road;
+                    const label = city ? `${road} • ${city}` : road;
+                    statutEl.innerText = label;
+                }
+            } catch (_) {
+            } finally {
+                isFetchingAddr = false;
             }
         }
 
@@ -732,8 +750,8 @@
                 },
                 {
                     enableHighAccuracy: true,
-                    maximumAge: 1000,
-                    timeout: 10000
+                    maximumAge: 0,
+                    timeout: 5000
                 }
             );
         }
