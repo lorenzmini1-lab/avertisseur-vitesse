@@ -531,24 +531,62 @@
             if (!Array.isArray(elements) || elements.length === 0) return null;
             const normRoad = String(roadName || '').trim().toLowerCase();
 
+            // Voies strictement non motorisées ou accès privés/parkings à ignorer
+            const ignoredHighways = new Set([
+                'footway', 'cycleway', 'path', 'pedestrian', 'steps',
+                'track', 'bridleway', 'corridor', 'proposed', 'construction'
+            ]);
+
+            // Bonus de priorité selon l'importance de l'axe routier
+            const roadPriorityBonus = {
+                motorway: -35,
+                trunk: -30,
+                primary: -25,
+                secondary: -20,
+                tertiary: -15,
+                motorway_link: -10,
+                trunk_link: -10,
+                primary_link: -10,
+                unclassified: -5,
+                residential: 0,
+                living_street: 15,
+                service: 35
+            };
+
             let bestElement = null;
             let bestScore = Infinity;
 
             for (const el of elements) {
                 const tags = el.tags || {};
-                const parsed = parseMaxSpeed(tags.maxspeed, tags.highway);
+                const hw = String(tags.highway || '').toLowerCase();
+
+                if (!hw || ignoredHighways.has(hw)) continue;
+                if (tags.access === 'private' || tags.access === 'no' || tags.motor_vehicle === 'no') continue;
+
+                const parsed = parseMaxSpeed(tags.maxspeed, hw);
                 if (parsed === null) continue;
 
                 const center = el.center || (el.lat && el.lon ? { lat: el.lat, lon: el.lon } : null);
-                const dist = center ? distanceMeters(lat, lon, center.lat, center.lon) : 25;
+                const dist = center ? distanceMeters(lat, lon, center.lat, center.lon) : 20;
 
                 const elName = String(tags.name || '').trim().toLowerCase();
                 const nameMatch = normRoad && elName && (elName.includes(normRoad) || normRoad.includes(elName));
+                const nameMismatch = normRoad && normRoad !== 'route' && elName && !nameMatch;
                 const hasExplicitMaxspeed = Boolean(tags.maxspeed);
 
                 let score = dist;
-                if (nameMatch) score -= 30;
-                if (!hasExplicitMaxspeed) score += 25;
+                score += (roadPriorityBonus[hw] !== undefined ? roadPriorityBonus[hw] : 10);
+
+                if (nameMatch) {
+                    score -= 45;
+                } else if (nameMismatch) {
+                    score += 40;
+                } else if (normRoad && normRoad !== 'route' && !elName) {
+                    // Pénalise les contre-allées ou bretelles sans nom quand la route actuelle est connue
+                    score += 20;
+                }
+
+                if (!hasExplicitMaxspeed) score += 15;
 
                 if (score < bestScore) {
                     bestScore = score;
@@ -560,7 +598,7 @@
         }
 
         async function fetchOverpassLimit(lat, lon, detectedRoad) {
-            const query = `[out:json][timeout:3];way(around:25,${lat},${lon})["highway"];out center tags;`;
+            const query = `[out:json][timeout:3];way(around:18,${lat},${lon})["highway"]["highway"!~"^(footway|cycleway|path|pedestrian|steps|track|bridleway)$"];out center tags;`;
             for (const endpoint of OVERPASS_ENDPOINTS) {
                 try {
                     const res = await fetchWithTimeout(
